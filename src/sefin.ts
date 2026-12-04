@@ -1,0 +1,146 @@
+import { createEventRequest, serializeEventRequest } from "nfse-js/events";
+import { createPkcs12Signer, signDpsXml, signEventRequestXml, NATIONAL_NFSE_XMLDSIG_PROFILE } from "nfse-js/signing";
+import { createNodeHttpTransport, createSefinClient, gzipBase64XmlJsonPayload } from "nfse-js/transport";
+import type { Certificado } from "./certificado.js";
+import { config, type Ambiente } from "./config.js";
+import { agoraEmBrasilia } from "./dps.js";
+import { ErroDePedido } from "./erros.js";
+
+const PERFIL_SHA1 = {
+  ...NATIONAL_NFSE_XMLDSIG_PROFILE,
+  signatureAlgorithm: "http://www.w3.org/2000/09/xmldsig#rsa-sha1",
+  digestAlgorithm: "http://www.w3.org/2000/09/xmldsig#sha1",
+};
+const opcoesDeAssinatura = () => (config.assinatura === "sha1" ? { profile: PERFIL_SHA1 } : {});
+
+function cliente(cert: Certificado, ambiente: Ambiente) {
+  // O mesmo certificado A1 assina o XML e identifica a conexão (TLS mútuo).
+  const transporte = createNodeHttpTransport({ tls: { pfx: cert.pfx, passphrase: cert.senha } });
+  return createSefinClient({
+    environment: ambiente === "producao" ? "production" : "restricted-production",
+    transport: transporte,
+    timeoutMs: config.tempoLimiteMs,
+  });
+}
+
+interface Resposta {
+  status: number;
+  payload: {
+    kind: "success" | "rejection";
+    raw: unknown;
+    documents?: ReadonlyArray<{ parsed: { kind: string; originalXml: string; document?: unknown } }>;
+  };
+}
+
+function campo(raw: unknown, nome: string): string | null {
+  if (raw && typeof raw === "object" && nome in (raw as object)) {
+    const v = (raw as Record<string, unknown>)[nome];
+    return typeof v === "string" && v ? v : null;
+  }
+  return null;
+}
+
+/** Junta as mensagens de rejeição da Sefin num texto que a pessoa consegue ler. */
+export function motivoDaRejeicao(raw: unknown, status: number): string {
+  const achados: string[] = [];
+  const visitar = (no: unknown) => {
+    if (!no || typeof no !== "object") return;
+    if (Array.isArray(no)) return no.forEach(visitar);
+    const o = no as Record<string, unknown>;
+    const codigo = o.Codigo ?? o.codigo;
+    const descricao = o.Descricao ?? o.descricao ?? o.mensagem ?? o.Mensagem;
+    if (typeof descricao === "string" && descricao.trim()) {
+      const extra = o.Complemento ?? o.complemento;
+      achados.push([codigo, descricao, extra].filter((x) => typeof x === "string" && x).join(" · "));
+    }
+    Object.values(o).forEach(visitar);
+  };
+  visitar(raw);
+  if (achados.length) return [...new Set(achados)].join(" | ");
+  if (typeof raw === "string" && raw.trim()) return raw.trim().slice(0, 500);
+  return `A Sefin Nacional recusou o pedido (HTTP ${status}).`;
+}
+
+function traduzirFalha(e: unknown): never {
+  if (e instanceof ErroDePedido) throw e;
+  const erro = e as Error & { code?: string; status?: number; cause?: { code?: string } };
+  const codigo = erro.code ?? erro.cause?.code ?? "";
+  if (/ERR_OSSL|PKCS12|mac verify|bad decrypt/i.test(`${codigo} ${erro.message}`)) {
+    throw new ErroDePedido("A Sefin não aceitou o certificado. Confira o arquivo .pfx e a senha.", 400);
+  }
+  throw new ErroDePedido(`Não foi possível falar com a Sefin Nacional: ${erro.message}`, 502);
+}
+
+export interface NotaEmitida {
+  chaveAcesso: string | null;
+  nfseXml: string | null;
+  dpsXmlAssinado: string;
+}
+
+export async function transmitirDps(xml: string, cert: Certificado, ambiente: Ambiente): Promise<NotaEmitida> {
+  let resposta: Resposta;
+  let assinado: string;
+  try {
+    const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
+    assinado = await signDpsXml(xml, assinante, opcoesDeAssinatura());
+    resposta = (await cliente(cert, ambiente).submitDps(gzipBase64XmlJsonPayload(assinado, config.campoDps))) as unknown as Resposta;
+  } catch (e) {
+    traduzirFalha(e);
+  }
+  const { payload, status } = resposta;
+  if (payload.kind !== "success" || status >= 400) {
+    throw new ErroDePedido(motivoDaRejeicao(payload.raw, status), 422, payload.raw);
+  }
+  const nota = payload.documents?.find((d) => d.parsed.kind === "nfse") ?? payload.documents?.[0];
+  const idNota = (nota?.parsed.document as { infNFSe?: { Id?: string } } | undefined)?.infNFSe?.Id ?? "";
+  return {
+    chaveAcesso: campo(payload.raw, "chaveAcesso") ?? (idNota.replace(/^NFS/, "") || null),
+    nfseXml: nota?.parsed.originalXml ?? null,
+    dpsXmlAssinado: assinado,
+  };
+}
+
+export interface PedidoDeCancelamento {
+  chaveAcesso?: string;
+  motivo?: string;
+  /** 1 = erro na emissão, 2 = serviço não prestado, 9 = outros. */
+  codigoMotivo?: string | number;
+}
+
+export async function cancelarNota(pedido: PedidoDeCancelamento, cert: Certificado, ambiente: Ambiente) {
+  const chave = String(pedido.chaveAcesso ?? "").replace(/\D/g, "");
+  if (chave.length !== 50) throw new ErroDePedido("Chave de acesso inválida: são 50 dígitos.");
+  const codigo = String(pedido.codigoMotivo ?? "1");
+  if (!["1", "2", "9"].includes(codigo)) throw new ErroDePedido("Código do motivo inválido (1, 2 ou 9).");
+  const motivo = String(pedido.motivo ?? "").replace(/\s+/g, " ").trim();
+  if (motivo.length < 15) throw new ErroDePedido("Descreva o motivo do cancelamento com pelo menos 15 caracteres.");
+  if (!cert.cnpj) throw new ErroDePedido("Não foi possível ler o CNPJ do certificado para assinar o cancelamento.");
+
+  let resposta: Resposta;
+  let assinado: string;
+  try {
+    const pedidoXml = serializeEventRequest(
+      createEventRequest({
+        infPedReg: {
+          tpAmb: ambiente === "producao" ? "1" : "2",
+          verAplic: config.versaoAplicativo,
+          dhEvento: agoraEmBrasilia(),
+          autor: { CNPJAutor: cert.cnpj },
+          chNFSe: chave,
+          evento: { code: "e101101", cMotivo: codigo as "1", xMotivo: motivo.slice(0, 255) },
+        },
+      } as Parameters<typeof createEventRequest>[0]),
+    );
+    const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
+    assinado = await signEventRequestXml(pedidoXml, assinante, opcoesDeAssinatura());
+    resposta = (await cliente(cert, ambiente).registerEvent(chave, gzipBase64XmlJsonPayload(assinado, config.campoEvento))) as unknown as Resposta;
+  } catch (e) {
+    traduzirFalha(e);
+  }
+  const { payload, status } = resposta;
+  if (payload.kind !== "success" || status >= 400) {
+    throw new ErroDePedido(motivoDaRejeicao(payload.raw, status), 422, payload.raw);
+  }
+  const evento = payload.documents?.find((d) => d.parsed.kind === "evento") ?? payload.documents?.[0];
+  return { eventoXml: evento?.parsed.originalXml ?? null, pedidoEventoXml: assinado };
+}
