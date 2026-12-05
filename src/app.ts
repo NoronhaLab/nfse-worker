@@ -6,6 +6,8 @@ import { montarDps, type PedidoDeEmissao } from "./dps.js";
 import { ErroDePedido } from "./erros.js";
 import { cancelarNota, transmitirDps } from "./sefin.js";
 
+const VERSAO = "1.0.1";
+
 const resumo = (texto: string) => createHash("sha256").update(texto).digest();
 
 /** Só passa quem manda a chave certa. Sem chave configurada, ninguém passa. */
@@ -44,7 +46,8 @@ export function criarApp() {
 
   // Aberto de propósito: é o teste de "está no ar" da hospedagem e da tela de configuração.
   app.get("/health", (_req, res) => {
-    res.set("Access-Control-Allow-Origin", "*").json({ ok: true, servico: "nfse-worker", chaveConfigurada: Boolean(config.chaveApi) });
+    // "status" e "version" são os campos que a tela de configuração do app confere.
+    res.set("Access-Control-Allow-Origin", "*").json({ status: "ok", version: VERSAO, ok: true, servico: "nfse-worker", chaveConfigurada: Boolean(config.chaveApi) });
   });
 
   app.use(express.json({ limit: "2mb" }));

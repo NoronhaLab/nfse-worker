@@ -1,6 +1,6 @@
 {
   "name": "nfse-worker-noronha-lab",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Serviço de emissão de NFS-e Nacional da Noronha Lab. Assina a DPS com o certificado A1 do cliente e fala com a Sefin Nacional.",
   "private": true,
   "type": "module",

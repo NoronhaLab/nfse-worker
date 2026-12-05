@@ -126,7 +126,9 @@ async function chamar(caminho: string, corpo: unknown, chave?: string) {
 }
 
 test("health é aberto; o resto exige a chave", async () => {
-  assert.equal((await chamar("/health", undefined)).corpo.ok, true);
+  const saude = (await chamar("/health", undefined)).corpo;
+  assert.equal(saude.status, "ok");
+  assert.ok(saude.version);
   assert.equal((await chamar("/status", {})).status, 401);
   assert.equal((await chamar("/emit", {}, "outra")).status, 401);
 });
