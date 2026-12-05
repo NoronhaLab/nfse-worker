@@ -31,9 +31,9 @@ const responder = (rota: Rota) => async (req: Request, res: Response) => {
     res.json({ success: true, ...(await rota(req)) });
   } catch (e) {
     if (e instanceof ErroDePedido) {
-      // Recusa de negócio (dado faltando, rejeição da Sefin) responde 200 com success:false:
+      // Recusa de negócio (dado faltando, rejeição ou falha da Sefin) responde 200 com success:false:
       // o app repassa o status do worker, e com 4xx a tela mostraria só "erro" sem o motivo.
-      const status = e.status === 400 || e.status === 422 ? 200 : e.status;
+      const status = e.status === 401 || e.status === 503 ? e.status : 200;
       res.status(status).json({ success: false, error: e.message, ...(e.detalhes ? { detalhes: e.detalhes } : {}) });
       return;
     }

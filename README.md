@@ -18,7 +18,7 @@ Fora o `/health`, toda rota exige o cabeçalho `X-API-Key` igual à variável
 `NFSE_WORKER_API_KEY`. Sem essa variável o serviço recusa todos os pedidos.
 
 Recusas de negócio (dado faltando, rejeição da Sefin) voltam com HTTP 200 e `success: false`, com o motivo em `error`.
-Chave errada volta 401; falha de comunicação com a Sefin, 502.
+Só chave errada (401) e serviço sem chave (503) usam outro status.
 
 ## Subir no Railway
 
