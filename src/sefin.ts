@@ -12,7 +12,6 @@ const PERFIL_SHA1 = {
   signatureAlgorithm: "http://www.w3.org/2000/09/xmldsig#rsa-sha1",
   digestAlgorithm: "http://www.w3.org/2000/09/xmldsig#sha1",
 };
-const opcoesDeAssinatura = () => (config.assinatura === "sha1" ? { profile: PERFIL_SHA1 } : {});
 
 function cliente(cert: Certificado, ambiente: Ambiente) {
   // O mesmo certificado A1 assina o XML e identifica a conexão (TLS mútuo).
@@ -78,11 +77,21 @@ export interface NotaEmitida {
   dpsXmlAssinado: string;
 }
 
+/**
+ * Assina a DPS do jeito que a Sefin confere: só o certificado do titular em KeyInfo (sem a cadeia
+ * da autoridade certificadora) e a assinatura colada em infDPS, sem quebra de linha no meio.
+ */
+export async function assinarDps(xml: string, cert: Certificado, perfil: "sha256" | "sha1"): Promise<string> {
+  const completo = createPkcs12Signer(cert.pfx, { password: cert.senha });
+  const assinante = { ...completo, certificateChainPem: [completo.certificateChainPem[0]] as [string] };
+  const assinado = await signDpsXml(xml, assinante, perfil === "sha1" ? { profile: PERFIL_SHA1 } : {});
+  return assinado.replace(/<\/infDPS>\s+<Signature/, "</infDPS><Signature");
+}
+
 export async function transmitirDps(xml: string, cert: Certificado, ambiente: Ambiente): Promise<NotaEmitida> {
-  const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
-  const enviar = async (documento: string) => {
+  const enviar = async (documento: string, perfil: "sha256" | "sha1") => {
     try {
-      const assinado = await signDpsXml(documento, assinante, opcoesDeAssinatura());
+      const assinado = await assinarDps(documento, cert, perfil);
       const resposta = (await cliente(cert, ambiente).submitDps(gzipBase64XmlJsonPayload(assinado, config.campoDps))) as unknown as Resposta;
       return { assinado, resposta };
     } catch (e) {
@@ -90,13 +99,21 @@ export async function transmitirDps(xml: string, cert: Certificado, ambiente: Am
     }
   };
   const recusada = (r: Resposta) => r.payload.kind !== "success" || r.status >= 400;
+  const motivo = (r: Resposta) => (recusada(r) ? motivoDaRejeicao(r.payload.raw, r.status) : "");
 
-  // O pacote de esquemas mais novo (24/11/2026) exige indDest em infDPS; o anterior o recusa.
-  // Recusa por esquema acontece antes de a nota existir, então tentar a outra forma não duplica nada.
-  const ordem = config.indDest === "nao" ? [xml] : config.indDest === "sim" ? [comDestinatario(xml)] : [comDestinatario(xml), xml];
-  let tentativa = await enviar(ordem[0]);
-  if (ordem[1] && recusada(tentativa.resposta) && /E1235[\s\S]*indDest/.test(motivoDaRejeicao(tentativa.resposta.payload.raw, tentativa.resposta.status))) {
-    tentativa = await enviar(ordem[1]);
+  // Recusa por esquema ou por assinatura acontece antes de a nota existir, então tentar a outra
+  // forma não duplica nada. São duas dúvidas: indDest em infDPS (pacote de esquemas de 24/11/2026
+  // exige, o anterior recusa) e o padrão da assinatura (SHA-256 ou SHA-1).
+  let documento = config.indDest === "nao" ? xml : comDestinatario(xml);
+  let perfil: "sha256" | "sha1" = config.assinatura === "sha1" ? "sha1" : "sha256";
+  let tentativa = await enviar(documento, perfil);
+  if (config.indDest === "auto" && /E1235[\s\S]*indDest/.test(motivo(tentativa.resposta))) {
+    documento = xml;
+    tentativa = await enviar(documento, perfil);
+  }
+  if (config.assinaturaFixa === false && /E0714/.test(motivo(tentativa.resposta))) {
+    perfil = perfil === "sha256" ? "sha1" : "sha256";
+    tentativa = await enviar(documento, perfil);
   }
 
   const { assinado, resposta } = tentativa;
@@ -145,7 +162,7 @@ export async function cancelarNota(pedido: PedidoDeCancelamento, cert: Certifica
       } as Parameters<typeof createEventRequest>[0]),
     );
     const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
-    assinado = await signEventRequestXml(pedidoXml, assinante, opcoesDeAssinatura());
+    assinado = await signEventRequestXml(pedidoXml, assinante, config.assinatura === "sha1" ? { profile: PERFIL_SHA1 } : {});
     resposta = (await cliente(cert, ambiente).registerEvent(chave, gzipBase64XmlJsonPayload(assinado, config.campoEvento))) as unknown as Resposta;
   } catch (e) {
     traduzirFalha(e);

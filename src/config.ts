@@ -12,6 +12,8 @@ export const config = {
   campoEvento: env.SEFIN_CAMPO_EVENTO ?? "pedidoRegistroEventoXmlGZipB64",
   // "sha256" (padrão) ou "sha1": perfil da assinatura XML.
   assinatura: (env.NFSE_ASSINATURA ?? "sha256").toLowerCase() === "sha1" ? "sha1" : "sha256",
+  // Sem NFSE_ASSINATURA definida, uma recusa de assinatura (E0714) faz o worker tentar o outro perfil.
+  assinaturaFixa: Boolean(env.NFSE_ASSINATURA),
   // Percentual aproximado de tributos do Simples (ex.: "6.00"), usado quando o app não manda.
   percentualTributosSN: (env.NFSE_PERCENTUAL_TRIBUTOS_SN ?? "").trim().replace(",", "."),
   // indDest em infDPS: "auto" tenta com e, se o esquema recusar, sem. "sim" ou "nao" fixam.

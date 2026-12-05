@@ -9,7 +9,7 @@ process.env.NFSE_WORKER_API_KEY = "chave-de-teste";
 const { criarApp } = await import("../src/app.js");
 const { abrirCertificado } = await import("../src/certificado.js");
 const { montarDps } = await import("../src/dps.js");
-const { motivoDaRejeicao } = await import("../src/sefin.js");
+const { motivoDaRejeicao, assinarDps } = await import("../src/sefin.js");
 const { conferirNoEsquema, comDestinatario } = await import("../src/leiaute.js");
 
 // CNPJ de exemplo com dígitos verificadores válidos.
@@ -104,6 +104,7 @@ test("a DPS assinada continua válida no leiaute e a assinatura confere", async 
   const assinante = createPkcs12Signer(Buffer.from(PFX, "base64"), { password: SENHA });
   const assinado = await signDpsXml(dps.xml, assinante);
   assert.deepEqual(await conferirNoEsquema(assinado), []);
+  if (process.env.DUMP) (await import('node:fs')).writeFileSync(process.env.DUMP, assinado);
   const conferencia = verifyNationalXmlSignature(assinado);
   assert.equal(conferencia.valid, true, JSON.stringify(conferencia.issues));
 });
@@ -195,4 +196,16 @@ test("leiaute da NT 009: finNFSe depois de tpEmit e indDest antes de serv", asyn
   const comDest = comDestinatario(dps.xml);
   assert.match(comDest, /<\/toma><indDest>0<\/indDest><serv>/);
   assert.equal(comDestinatario(comDest), comDest);
+});
+
+test("assinatura do jeito da Sefin: um certificado só, colada em infDPS, nos dois perfis", async () => {
+  const dps = await montarDps(pedido, "homologacao", CNPJ);
+  const cert = abrirCertificado(PFX, SENHA);
+  for (const perfil of ["sha256", "sha1"] as const) {
+    const assinado = await assinarDps(comDestinatario(dps.xml), cert, perfil);
+    assert.match(assinado, /<\/infDPS><Signature xmlns="http:\/\/www.w3.org\/2000\/09\/xmldsig#">/);
+    assert.equal(assinado.match(/<X509Certificate>/g)?.length, 1);
+    assert.ok(assinado.includes(perfil === "sha1" ? "xmldsig#rsa-sha1" : "xmldsig-more#rsa-sha256"));
+    if (process.env.DUMP) (await import("node:fs")).writeFileSync(`${process.env.DUMP}.${perfil}`, assinado);
+  }
 });
