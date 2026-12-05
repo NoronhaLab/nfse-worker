@@ -71,6 +71,19 @@ function traduzirFalha(e: unknown): never {
   throw new ErroDePedido(`Não foi possível falar com a Sefin Nacional: ${erro.message}`, 502);
 }
 
+type Perfil = "sha256" | "sha1";
+
+// O que a Sefin aceitou nesta execução. Evita repetir a tentativa recusada a cada nota.
+const aceito: { perfil?: Perfil; indDest?: boolean } = {};
+const perfilInicial = (): Perfil => aceito.perfil ?? (config.assinatura === "sha1" ? "sha1" : "sha256");
+const outro = (p: Perfil): Perfil => (p === "sha256" ? "sha1" : "sha256");
+
+/** Só o certificado do titular em KeyInfo, sem a cadeia da autoridade certificadora. */
+function assinanteDoTitular(cert: Certificado) {
+  const completo = createPkcs12Signer(cert.pfx, { password: cert.senha });
+  return { ...completo, certificateChainPem: [completo.certificateChainPem[0]] as [string] };
+}
+
 export interface NotaEmitida {
   chaveAcesso: string | null;
   nfseXml: string | null;
@@ -82,9 +95,7 @@ export interface NotaEmitida {
  * da autoridade certificadora) e a assinatura colada em infDPS, sem quebra de linha no meio.
  */
 export async function assinarDps(xml: string, cert: Certificado, perfil: "sha256" | "sha1"): Promise<string> {
-  const completo = createPkcs12Signer(cert.pfx, { password: cert.senha });
-  const assinante = { ...completo, certificateChainPem: [completo.certificateChainPem[0]] as [string] };
-  const assinado = await signDpsXml(xml, assinante, perfil === "sha1" ? { profile: PERFIL_SHA1 } : {});
+  const assinado = await signDpsXml(xml, assinanteDoTitular(cert), perfil === "sha1" ? { profile: PERFIL_SHA1 } : {});
   return assinado.replace(/<\/infDPS>\s+<Signature/, "</infDPS><Signature");
 }
 
@@ -104,16 +115,26 @@ export async function transmitirDps(xml: string, cert: Certificado, ambiente: Am
   // Recusa por esquema ou por assinatura acontece antes de a nota existir, então tentar a outra
   // forma não duplica nada. São duas dúvidas: indDest em infDPS (pacote de esquemas de 24/11/2026
   // exige, o anterior recusa) e o padrão da assinatura (SHA-256 ou SHA-1).
-  let documento = config.indDest === "nao" ? xml : comDestinatario(xml);
-  let perfil: "sha256" | "sha1" = config.assinatura === "sha1" ? "sha1" : "sha256";
+  let comDest = config.indDest === "auto" ? aceito.indDest ?? true : config.indDest === "sim";
+  let documento = comDest ? comDestinatario(xml) : xml;
+  let perfil = perfilInicial();
   let tentativa = await enviar(documento, perfil);
   if (config.indDest === "auto" && /E1235[\s\S]*indDest/.test(motivo(tentativa.resposta))) {
+    comDest = false;
     documento = xml;
     tentativa = await enviar(documento, perfil);
   }
   if (config.assinaturaFixa === false && /E0714/.test(motivo(tentativa.resposta))) {
-    perfil = perfil === "sha256" ? "sha1" : "sha256";
+    perfil = outro(perfil);
     tentativa = await enviar(documento, perfil);
+  }
+  if (!recusada(tentativa.resposta) || !/E1235|E0714/.test(motivo(tentativa.resposta))) {
+    // Passou do esquema e da assinatura: guarda a forma aceita e registra (sem dados da nota).
+    if (aceito.perfil !== perfil || aceito.indDest !== comDest) {
+      console.log(`[nfse] Sefin aceitou a DPS com assinatura ${perfil} e ${comDest ? "com" : "sem"} indDest`);
+    }
+    aceito.perfil = perfil;
+    aceito.indDest = comDest;
   }
 
   const { assinado, resposta } = tentativa;
@@ -161,9 +182,24 @@ export async function cancelarNota(pedido: PedidoDeCancelamento, cert: Certifica
         },
       } as Parameters<typeof createEventRequest>[0]),
     );
-    const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
-    assinado = await signEventRequestXml(pedidoXml, assinante, config.assinatura === "sha1" ? { profile: PERFIL_SHA1 } : {});
-    resposta = (await cliente(cert, ambiente).registerEvent(chave, gzipBase64XmlJsonPayload(assinado, config.campoEvento))) as unknown as Resposta;
+    const enviar = async (perfil: Perfil) => {
+      const xml = await signEventRequestXml(pedidoXml, assinanteDoTitular(cert), perfil === "sha1" ? { profile: PERFIL_SHA1 } : {});
+      const colado = xml.replace(/<\/infPedReg>\s+<Signature/, "</infPedReg><Signature");
+      const r = (await cliente(cert, ambiente).registerEvent(chave, gzipBase64XmlJsonPayload(colado, config.campoEvento))) as unknown as Resposta;
+      return { colado, r };
+    };
+    // Mesmo cuidado da DPS: recusa de assinatura não registra nada, então vale tentar o outro perfil.
+    let perfil = perfilInicial();
+    let tentativa = await enviar(perfil);
+    const recusaDeAssinatura = (r: Resposta) =>
+      (r.payload.kind !== "success" || r.status >= 400) && /assinatura/i.test(motivoDaRejeicao(r.payload.raw, r.status));
+    if (!config.assinaturaFixa && recusaDeAssinatura(tentativa.r)) {
+      perfil = outro(perfil);
+      tentativa = await enviar(perfil);
+    }
+    if (!recusaDeAssinatura(tentativa.r)) aceito.perfil = perfil;
+    assinado = tentativa.colado;
+    resposta = tentativa.r;
   } catch (e) {
     traduzirFalha(e);
   }
