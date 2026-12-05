@@ -6,7 +6,7 @@ import { montarDps, type PedidoDeEmissao } from "./dps.js";
 import { ErroDePedido } from "./erros.js";
 import { cancelarNota, transmitirDps } from "./sefin.js";
 
-const VERSAO = "1.0.1";
+const VERSAO = "1.0.2";
 
 const resumo = (texto: string) => createHash("sha256").update(texto).digest();
 
