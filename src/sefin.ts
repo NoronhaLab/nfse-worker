@@ -4,6 +4,7 @@ import { createNodeHttpTransport, createSefinClient, gzipBase64XmlJsonPayload } 
 import type { Certificado } from "./certificado.js";
 import { config, type Ambiente } from "./config.js";
 import { agoraEmBrasilia } from "./dps.js";
+import { comDestinatario } from "./leiaute.js";
 import { ErroDePedido } from "./erros.js";
 
 const PERFIL_SHA1 = {
@@ -78,17 +79,29 @@ export interface NotaEmitida {
 }
 
 export async function transmitirDps(xml: string, cert: Certificado, ambiente: Ambiente): Promise<NotaEmitida> {
-  let resposta: Resposta;
-  let assinado: string;
-  try {
-    const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
-    assinado = await signDpsXml(xml, assinante, opcoesDeAssinatura());
-    resposta = (await cliente(cert, ambiente).submitDps(gzipBase64XmlJsonPayload(assinado, config.campoDps))) as unknown as Resposta;
-  } catch (e) {
-    traduzirFalha(e);
+  const assinante = createPkcs12Signer(cert.pfx, { password: cert.senha });
+  const enviar = async (documento: string) => {
+    try {
+      const assinado = await signDpsXml(documento, assinante, opcoesDeAssinatura());
+      const resposta = (await cliente(cert, ambiente).submitDps(gzipBase64XmlJsonPayload(assinado, config.campoDps))) as unknown as Resposta;
+      return { assinado, resposta };
+    } catch (e) {
+      return traduzirFalha(e);
+    }
+  };
+  const recusada = (r: Resposta) => r.payload.kind !== "success" || r.status >= 400;
+
+  // O pacote de esquemas mais novo (24/11/2026) exige indDest em infDPS; o anterior o recusa.
+  // Recusa por esquema acontece antes de a nota existir, então tentar a outra forma não duplica nada.
+  const ordem = config.indDest === "nao" ? [xml] : config.indDest === "sim" ? [comDestinatario(xml)] : [comDestinatario(xml), xml];
+  let tentativa = await enviar(ordem[0]);
+  if (ordem[1] && recusada(tentativa.resposta) && /E1235[\s\S]*indDest/.test(motivoDaRejeicao(tentativa.resposta.payload.raw, tentativa.resposta.status))) {
+    tentativa = await enviar(ordem[1]);
   }
+
+  const { assinado, resposta } = tentativa;
   const { payload, status } = resposta;
-  if (payload.kind !== "success" || status >= 400) {
+  if (recusada(resposta)) {
     throw new ErroDePedido(motivoDaRejeicao(payload.raw, status), 422, payload.raw);
   }
   const nota = payload.documents?.find((d) => d.parsed.kind === "nfse") ?? payload.documents?.[0];

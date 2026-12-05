@@ -14,6 +14,8 @@ export const config = {
   assinatura: (env.NFSE_ASSINATURA ?? "sha256").toLowerCase() === "sha1" ? "sha1" : "sha256",
   // Percentual aproximado de tributos do Simples (ex.: "6.00"), usado quando o app não manda.
   percentualTributosSN: (env.NFSE_PERCENTUAL_TRIBUTOS_SN ?? "").trim().replace(",", "."),
+  // indDest em infDPS: "auto" tenta com e, se o esquema recusar, sem. "sim" ou "nao" fixam.
+  indDest: (["sim", "nao"].includes((env.NFSE_IND_DEST ?? "").toLowerCase()) ? (env.NFSE_IND_DEST ?? "").toLowerCase() : "auto") as "auto" | "sim" | "nao",
   tempoLimiteMs: Number(env.SEFIN_TIMEOUT_MS ?? 25_000),
 } as const;
 

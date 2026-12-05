@@ -57,3 +57,10 @@ npm run dev
 ```
 
 Feito com [nfse-js](https://github.com/dmnelson/nfse-js) (MIT), que traz os esquemas oficiais.
+
+## Leiaute da DPS
+
+O worker gera a DPS no leiaute da Nota Técnica 009 (`finNFSe` em `infDPS`, `cNBS` antes de `xDescServ`)
+e confere no esquema oficial de 20/10/2026, guardado em `esquemas/`. O pacote de 24/11/2026 pede também
+`indDest` em `infDPS`: por padrão o worker envia com ele e, se a Sefin recusar o campo, reenvia sem.
+`NFSE_IND_DEST=sim` ou `nao` fixa o comportamento.

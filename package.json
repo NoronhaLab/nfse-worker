@@ -1,6 +1,6 @@
 {
   "name": "nfse-worker-noronha-lab",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Serviço de emissão de NFS-e Nacional da Noronha Lab. Assina a DPS com o certificado A1 do cliente e fala com a Sefin Nacional.",
   "private": true,
   "type": "module",
@@ -14,7 +14,8 @@
   "dependencies": {
     "express": "^4.21.2",
     "nfse-js": "0.3.0",
-    "node-forge": "^1.4.0"
+    "node-forge": "^1.4.0",
+    "xmllint-wasm": "^5.2.0"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

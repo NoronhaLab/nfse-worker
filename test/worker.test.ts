@@ -3,13 +3,14 @@ import { test } from "node:test";
 import forge from "node-forge";
 import { verifyNationalXmlSignature, createPkcs12Signer, signDpsXml, signEventRequestXml } from "nfse-js/signing";
 import { createEventRequest, serializeEventRequest } from "nfse-js/events";
-import { validateDpsXml, validateEventRequestXml } from "nfse-js/validation";
+import { validateEventRequestXml } from "nfse-js/validation";
 
 process.env.NFSE_WORKER_API_KEY = "chave-de-teste";
 const { criarApp } = await import("../src/app.js");
 const { abrirCertificado } = await import("../src/certificado.js");
 const { montarDps } = await import("../src/dps.js");
 const { motivoDaRejeicao } = await import("../src/sefin.js");
+const { conferirNoEsquema, comDestinatario } = await import("../src/leiaute.js");
 
 // CNPJ de exemplo com dígitos verificadores válidos.
 const CNPJ = "11222333000181";
@@ -79,7 +80,7 @@ test("monta a DPS no leiaute oficial, com o Id de 45 caracteres", async () => {
   assert.match(dps.xml, /<cTribNac>010101<\/cTribNac>/);
   assert.match(dps.xml, /<vServ>1500\.00<\/vServ>/);
   assert.match(dps.xml, /<opSimpNac>3<\/opSimpNac><regApTribSN>1<\/regApTribSN>/);
-  assert.ok((await validateDpsXml(dps.xml, { throwOnInvalid: false })).valid);
+  assert.deepEqual(await conferirNoEsquema(dps.xml), []);
 });
 
 test("produção só com a palavra producao; não optante sai como opSimpNac 1", async () => {
@@ -102,7 +103,7 @@ test("a DPS assinada continua válida no leiaute e a assinatura confere", async 
   const dps = await montarDps(pedido, "homologacao", CNPJ);
   const assinante = createPkcs12Signer(Buffer.from(PFX, "base64"), { password: SENHA });
   const assinado = await signDpsXml(dps.xml, assinante);
-  assert.ok((await validateDpsXml(assinado, { throwOnInvalid: false })).valid);
+  assert.deepEqual(await conferirNoEsquema(assinado), []);
   const conferencia = verifyNationalXmlSignature(assinado);
   assert.equal(conferencia.valid, true, JSON.stringify(conferencia.issues));
 });
@@ -178,10 +179,20 @@ test("perfil de assinatura SHA-1 também gera XML válido (reserva, por variáve
     profile: { ...NATIONAL_NFSE_XMLDSIG_PROFILE, signatureAlgorithm: "http://www.w3.org/2000/09/xmldsig#rsa-sha1", digestAlgorithm: "http://www.w3.org/2000/09/xmldsig#sha1" },
   });
   assert.match(assinado, /xmldsig#rsa-sha1/);
-  assert.ok((await validateDpsXml(assinado, { throwOnInvalid: false })).valid);
+  assert.deepEqual(await conferirNoEsquema(assinado), []);
 });
 
 test("sem CNPJ no nome, lê o CNPJ do campo próprio e ignora os outros números", () => {
   const c = abrirCertificado(pfxDeTeste(SENHA, 365, "EMPRESA DE TESTE LTDA"), SENHA);
   assert.equal(c.cnpj, CNPJ);
+});
+
+test("leiaute da NT 009: finNFSe depois de tpEmit e indDest antes de serv", async () => {
+  const dps = await montarDps({ ...pedido, servico: { ...pedido.servico, codigoNbs: "115021000" } }, "homologacao", CNPJ);
+  assert.match(dps.xml, /<tpEmit>1<\/tpEmit><finNFSe>0<\/finNFSe><cLocEmi>/);
+  assert.match(dps.xml, /<cNBS>115021000<\/cNBS><xDescServ>/);
+  assert.ok(!dps.xml.includes("<indDest>"));
+  const comDest = comDestinatario(dps.xml);
+  assert.match(comDest, /<\/toma><indDest>0<\/indDest><serv>/);
+  assert.equal(comDestinatario(comDest), comDest);
 });

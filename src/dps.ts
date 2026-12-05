@@ -1,7 +1,7 @@
 import { createDps, decimal, serializeDps, validateDps } from "nfse-js/core";
-import { validateDpsXml } from "nfse-js/validation";
 import { config, type Ambiente } from "./config.js";
 import { ErroDePedido } from "./erros.js";
+import { conferirNoEsquema, paraLeiauteAtual } from "./leiaute.js";
 
 /** O que o app manda para emitir uma nota. */
 export interface PedidoDeEmissao {
@@ -189,10 +189,10 @@ export async function montarDps(pedido: PedidoDeEmissao, ambiente: Ambiente, cnp
     );
   }
 
-  const xml = serializeDps(dps);
-  const esquema = await validateDpsXml(xml, { throwOnInvalid: false });
-  if (!esquema.valid) {
-    throw new ErroDePedido("A nota não segue o leiaute oficial da DPS.", 422, esquema.violations);
+  const xml = paraLeiauteAtual(serializeDps(dps));
+  const problemas = await conferirNoEsquema(xml);
+  if (problemas.length) {
+    throw new ErroDePedido("A nota não segue o leiaute oficial da DPS.", 422, problemas);
   }
   return { id: (dps as { infDPS: { Id: string } }).infDPS.Id, xml };
 }
