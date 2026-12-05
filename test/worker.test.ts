@@ -14,17 +14,32 @@ const { motivoDaRejeicao } = await import("../src/sefin.js");
 // CNPJ de exemplo com dígitos verificadores válidos.
 const CNPJ = "11222333000181";
 
-function pfxDeTeste(senha: string, dias = 365): string {
+function pfxDeTeste(senha: string, dias = 365, cn = `EMPRESA DE TESTE LTDA:${CNPJ}`): string {
   const chaves = forge.pki.rsa.generateKeyPair(2048);
   const cert = forge.pki.createCertificate();
   cert.publicKey = chaves.publicKey;
   cert.serialNumber = "01";
   cert.validity.notBefore = new Date(Date.now() - 86_400_000);
   cert.validity.notAfter = new Date(Date.now() + dias * 86_400_000);
-  const nome = [{ name: "commonName", value: `EMPRESA DE TESTE LTDA:${CNPJ}` }];
+  const nome = [{ name: "commonName", value: cn }];
   cert.setSubject(nome);
   cert.setIssuer(nome);
-  cert.setExtensions([{ name: "keyUsage", digitalSignature: true, nonRepudiation: true }]);
+  // Como num e-CNPJ real: o nome alternativo traz campos do ICP-Brasil cheios de números
+  // (data de nascimento e CPF do responsável) antes do campo do CNPJ.
+  const A = forge.asn1;
+  const outroNome = (oid: string, texto: string) =>
+    A.create(A.Class.CONTEXT_SPECIFIC, 0, true, [
+      A.create(A.Class.UNIVERSAL, A.Type.OID, false, A.oidToDer(oid).getBytes()),
+      A.create(A.Class.CONTEXT_SPECIFIC, 0, true, [A.create(A.Class.UNIVERSAL, A.Type.OCTETSTRING, false, texto)]),
+    ]);
+  const nomesAlternativos = A.create(A.Class.UNIVERSAL, A.Type.SEQUENCE, true, [
+    outroNome("2.16.76.1.3.4", "0101198012345678909000000000000000000"),
+    outroNome("2.16.76.1.3.3", CNPJ),
+  ]);
+  cert.setExtensions([
+    { name: "keyUsage", digitalSignature: true, nonRepudiation: true },
+    { id: "2.5.29.17", value: A.toDer(nomesAlternativos).getBytes() },
+  ]);
   cert.sign(chaves.privateKey, forge.md.sha256.create());
   const p12 = forge.pkcs12.toPkcs12Asn1(chaves.privateKey, [cert], senha, { algorithm: "3des" });
   return forge.util.encode64(forge.asn1.toDer(p12).getBytes());
@@ -164,4 +179,9 @@ test("perfil de assinatura SHA-1 também gera XML válido (reserva, por variáve
   });
   assert.match(assinado, /xmldsig#rsa-sha1/);
   assert.ok((await validateDpsXml(assinado, { throwOnInvalid: false })).valid);
+});
+
+test("sem CNPJ no nome, lê o CNPJ do campo próprio e ignora os outros números", () => {
+  const c = abrirCertificado(pfxDeTeste(SENHA, 365, "EMPRESA DE TESTE LTDA"), SENHA);
+  assert.equal(c.cnpj, CNPJ);
 });

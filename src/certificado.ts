@@ -14,24 +14,38 @@ export interface Certificado {
 // OID do ICP-Brasil que carrega o CNPJ do titular em certificados de pessoa jurídica.
 const OID_CNPJ = "2.16.76.1.3.3";
 
+/** Junta o texto das folhas de uma estrutura ASN.1 (os números de controle da estrutura ficam de fora). */
+function textoAsn1(no: unknown): string {
+  if (!no || typeof no !== "object") return "";
+  const valor = (no as { value?: unknown }).value;
+  if (typeof valor === "string") return valor;
+  if (Array.isArray(valor)) return valor.map(textoAsn1).join("");
+  return "";
+}
+
 function cnpjDoCertificado(cert: forge.pki.Certificate): string | null {
-  const san = cert.getExtension("subjectAltName") as { altNames?: Array<{ type: number; value: unknown }> } | null;
-  for (const nome of san?.altNames ?? []) {
-    if (nome.type !== 0) continue;
-    try {
-      const partes = nome.value as forge.asn1.Asn1[];
-      const oid = forge.asn1.derToOid(partes[0].value as string);
-      if (oid !== OID_CNPJ) continue;
-      const texto = JSON.stringify(partes[1]).replace(/\D/g, "");
-      const achado = texto.match(/\d{14}/);
-      if (achado) return achado[0];
-    } catch {
-      // segue para as outras formas de achar o CNPJ
-    }
-  }
-  // Padrão comum do ICP-Brasil: CN = "RAZAO SOCIAL:12345678000195".
+  // Padrão do ICP-Brasil para e-CNPJ: CN = "RAZAO SOCIAL:12345678000195".
   const cn = String(cert.subject.getField("CN")?.value ?? "");
-  return cn.match(/:(\d{14})\s*$/)?.[1] ?? null;
+  const noNome = cn.match(/:(\d{14})\s*$/)?.[1];
+  if (noNome) return noNome;
+
+  // Reserva: o campo próprio do CNPJ no nome alternativo do titular. Lê a extensão crua,
+  // porque a biblioteca não abre esse tipo de nome do mesmo jeito em todo certificado.
+  try {
+    const bruto = (cert.getExtension("subjectAltName") as { value?: string } | null)?.value;
+    if (!bruto) return null;
+    const nomes = forge.asn1.fromDer(bruto).value as forge.asn1.Asn1[];
+    for (const nome of nomes) {
+      const partes = nome.value;
+      if (nome.tagClass !== forge.asn1.Class.CONTEXT_SPECIFIC || nome.type !== 0 || !Array.isArray(partes) || partes.length < 2) continue;
+      if (forge.asn1.derToOid(partes[0].value as string) !== OID_CNPJ) continue;
+      const achado = textoAsn1(partes[1]).replace(/\D/g, "").match(/^\d{14}$/);
+      if (achado) return achado[0];
+    }
+  } catch {
+    // extensão fora do padrão: segue sem o CNPJ
+  }
+  return null;
 }
 
 export function abrirCertificado(certBase64: unknown, senha: unknown): Certificado {
