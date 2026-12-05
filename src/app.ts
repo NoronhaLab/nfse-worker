@@ -6,7 +6,7 @@ import { montarDps, type PedidoDeEmissao } from "./dps.js";
 import { ErroDePedido } from "./erros.js";
 import { cancelarNota, transmitirDps } from "./sefin.js";
 
-const VERSAO = "1.0.2";
+const VERSAO = "1.0.3";
 
 const resumo = (texto: string) => createHash("sha256").update(texto).digest();
 
@@ -31,7 +31,10 @@ const responder = (rota: Rota) => async (req: Request, res: Response) => {
     res.json({ success: true, ...(await rota(req)) });
   } catch (e) {
     if (e instanceof ErroDePedido) {
-      res.status(e.status).json({ success: false, error: e.message, ...(e.detalhes ? { detalhes: e.detalhes } : {}) });
+      // Recusa de negócio (dado faltando, rejeição da Sefin) responde 200 com success:false:
+      // o app repassa o status do worker, e com 4xx a tela mostraria só "erro" sem o motivo.
+      const status = e.status === 400 || e.status === 422 ? 200 : e.status;
+      res.status(status).json({ success: false, error: e.message, ...(e.detalhes ? { detalhes: e.detalhes } : {}) });
       return;
     }
     // Nunca devolve nem registra o corpo do pedido: ele carrega o certificado e a senha.

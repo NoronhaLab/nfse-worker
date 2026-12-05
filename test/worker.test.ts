@@ -143,14 +143,15 @@ test("/status devolve os dados do certificado no formato que o app lê", async (
 
 test("/emit com dado inválido para antes de falar com a Sefin", async () => {
   const r = await chamar("/emit", { ...pedido, numeroDps: "", certBase64: PFX, certPassword: SENHA }, "chave-de-teste");
-  assert.equal(r.status, 400);
+  assert.equal(r.status, 200);
   assert.equal(r.corpo.success, false);
   assert.match(r.corpo.error, /Número da DPS/);
 });
 
 test("/cancel confere chave e motivo", async () => {
   const r = await chamar("/cancel", { chaveAcesso: "123", motivo: "x", certBase64: PFX, certPassword: SENHA }, "chave-de-teste");
-  assert.equal(r.status, 400);
+  assert.equal(r.status, 200);
+  assert.equal(r.corpo.success, false);
   assert.match(r.corpo.error, /50 dígitos/);
 });
 
